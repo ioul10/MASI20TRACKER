@@ -4,7 +4,7 @@ import streamlit as st
 from src import charts as G
 from src import config as C
 from src import futures as F
-from src import ui
+from src import ui, vue_futures
 from src.fmt import date_courte, mad, nombre, pct
 
 db = ui.db()
@@ -29,7 +29,10 @@ ui.kpis([{"lab": "Positions ouvertes", "val": nombre(x["open_interest"].sum(), 0
          {"lab": "Séances depuis le lancement", "val": str(f["date"].nunique()), "sub": f"depuis le {date_courte(f['date'].min())}"},
          {"lab": "Volume cumulé", "val": mad(f["volume"].sum()), "sub": "depuis le lancement"}])
 
-onglets = st.tabs(["Cours & base", "Positions ouvertes & volumes", "Transactions", "Calculateur"])
+onglets = st.tabs(["La semaine", "Cours & base", "Positions ouvertes & volumes", "Transactions", "Calculateur"])
+with onglets[0]:
+    vue_futures.afficher(db, choix=True, cle="fut_sem_page")
+onglets = onglets[1:]
 with onglets[0]:
     c = st.columns([1, 1, 2])
     col = c[0].radio("Prix", ["Clôture", "Compensation"], horizontal=True)
