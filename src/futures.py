@@ -172,7 +172,7 @@ def hebdo(f: pd.DataFrame, masi20: pd.DataFrame, fin, nb_semaines: int = 3) -> d
 
 
 def lecture_desk(h: dict) -> str:
-    """Commentaire automatique de la semaine (style note de desk)."""
+    """Commentaire automatique de la semaine (lecture DRF)."""
     if not h:
         return ""
     from .fmt import nombre, pct

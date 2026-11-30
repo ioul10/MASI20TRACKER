@@ -523,7 +523,7 @@ def docx(d: dict, avis: str, points: str = "", auteur: str = "") -> bytes:
     if hf:
         from . import futures as F
         e = hf["echeances"]
-        texte([("Lecture desk · ",), F.lecture_desk(hf)])
+        texte([("Lecture DRF · ",), F.lecture_desk(hf)])
         RW._table(doc, ["MASI 20 spot", "Volume de la semaine", "Transactions", "Positions ouvertes"],
                   [[f"{nombre(hf['spot_fin'])} pts ({pct(hf['spot_var'])})",
                     (mad(hf["volume"]) + f" · {nombre(hf['contrats'], 0)} contrats") if hf["volume"] else "Aucune transaction",

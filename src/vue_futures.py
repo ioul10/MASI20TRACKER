@@ -72,7 +72,7 @@ def afficher(db: dict, fin=None, choix: bool = True, cle: str = "fut_sem") -> di
     with c2:
         ui.section("Base par échéance · future − spot, en points")
         st.plotly_chart(G.fut_h_base(h), width="stretch", config=G.CFG)
-    ui.encadre(f"<b>Lecture desk</b> · {F.lecture_desk(h)}")
+    ui.encadre(f"<b>Lecture DRF</b> · {F.lecture_desk(h)}")
 
     ui.section("Détail par séance")
     c1, c2 = st.columns(2)
