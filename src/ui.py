@@ -1,6 +1,7 @@
 """Habillage de l'application : thème, en-têtes, cartes et accès aux données."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -240,8 +241,35 @@ def couleur_var(v) -> str:
     return C.UP if v > 0 else C.DOWN if v < 0 else C.NEUTRE
 
 
-def style_table(df: pd.DataFrame, pct_cols=(), signe_cols=(), fmt=None):
-    """Mise en forme d'un tableau : % en vert/rouge, formats français."""
+def avec_total(df: pd.DataFrame, sommes: dict, libelle: str = "Total") -> pd.DataFrame:
+    """Ajoute une ligne de total. sommes : {colonne: "sum" | valeur}. La ligne est repérée par style_table(total=True)."""
+    df = df.reset_index(drop=True)
+    for c in df.columns:
+        if isinstance(df[c].dtype, pd.CategoricalDtype):
+            df[c] = df[c].astype(object)
+    # cellule vide : texte invisible ou 0 masqué à l'affichage (une valeur nulle s'afficherait « None »)
+    def _vide(c):
+        if df[c].dtype != object:
+            return 0.0
+        return [] if df[c].map(lambda v: isinstance(v, (list, tuple, np.ndarray))).any() else "\u200b"
+    row = {c: _vide(c) for c in df.columns}
+    vides = [c for c in df.columns if c not in sommes and c != df.columns[0] and df[c].dtype != object]
+    row[df.columns[0]] = libelle
+    for c, v in sommes.items():
+        if c in df.columns:
+            val = pd.to_numeric(df[c], errors="coerce").sum() if isinstance(v, str) and v == "sum" else v
+            if val is None or (isinstance(val, float) and np.isnan(val)):
+                vides.append(c)
+                val = 0.0
+            row[c] = val
+    out = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    out.attrs["total"] = True
+    out.attrs["vides"] = vides
+    return out
+
+
+def style_table(df: pd.DataFrame, pct_cols=(), signe_cols=(), fmt=None, total=None):
+    """Mise en forme d'un tableau : % en vert/rouge, formats français. total : dernière ligne = total (en gras)."""
     from .fmt import nombre, pct
     fmt = dict(fmt or {})
     df = df.copy()
@@ -266,4 +294,16 @@ def style_table(df: pd.DataFrame, pct_cols=(), signe_cols=(), fmt=None):
     cols = [c for c in list(pct_cols) + list(signe_cols) if c in df.columns]
     if cols:
         sty = sty.map(col, subset=cols)
+    if total is None:
+        total = bool(df.attrs.get("total"))
+    if total and len(df):
+        last = df.index[-1]
+        vides = [c for c in df.columns if c in df.attrs.get("vides", []) or
+                 (not isinstance(df.at[last, c], (list, tuple, np.ndarray)) and pd.isna(df.at[last, c]))]
+        if vides:
+            sty = sty.format(lambda v: "\u200b", subset=pd.IndexSlice[[last], vides])
+        from . import themes as _t
+        fond = {"trading": "#1A2232", "antique": "#EFE5CF", "bourse": "#E3EAF4"}.get(_t.actif(), "#EEF1F6")
+        sty = sty.apply(lambda r: [f"font-weight:700; background-color:{fond}; border-top:2px solid {C.NAVY}"
+                                   if r.name == last else "" for _ in r], axis=1)
     return sty.hide(axis="index")
