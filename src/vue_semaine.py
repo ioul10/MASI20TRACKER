@@ -113,10 +113,12 @@ def afficher(db: dict) -> None:
             bv = b.sort_values("volume", ascending=False)
             ui.tableau(ui.style_table(pd.DataFrame({"Valeur": bv["nom"].str.title(), "Var.": bv["rendement"], "Volume": bv["volume"],
                                                       "Vol./poids": bv["volume_sur_poids"], "vs habituel": bv["vs"],
-                                                      "Part GT": bv["part_gt"]}),
+                                                      "Part GT": bv["part_gt"]}).pipe(
+                ui.avec_total, {"Var.": bv["contribution_pb"].sum() / 1e4, "Volume": "sum", "Vol./poids": 1.0,
+                                "vs habituel": d["vs"].get("m20", np.nan), "Part GT": cc.get("part_gros", np.nan)}, "Total des 20"),
                                         pct_cols=["Var."], fmt={"Volume": lambda v: mad(v), "Vol./poids": lambda v: nombre(v, 1) + " ×",
                                                                 "vs habituel": lambda v: nombre(v, 1) + " ×", "Part GT": lambda v: pct(v, 0, False)}),
-                         hide_index=True, width="stretch", height=38 * 21)
+                         hide_index=True, width="stretch", height=35 * 22 + 3)
     ui.section("2.3 · La technique")
     ui.tableau(pd.DataFrame(o["signaux"]).rename(columns={"Famille": "Méthode"}), width="stretch", hide_index=True,
                  column_config={"Lecture": st.column_config.TextColumn(width="large")})
@@ -130,7 +132,10 @@ def afficher(db: dict) -> None:
         st.plotly_chart(G.var5_barres(t, h=280), width="stretch", config=G.CFG)
 
     # ------------------------------------------------------------------ 3. le marché à terme
-    ui.chapitre("Le marché à terme", "Futures sur l’indice MASI 20", "3")
+    ui.chapitre("Le marché à terme", "Futures sur l’indice MASI 20 : la semaine", "3")
+    from . import vue_futures
+    vue_futures.afficher(db, fin, choix=False)
+    ui.section("Récapitulatif par échéance")
     fu = o.get("futures") or {}
     tab = fu.get("tableau", pd.DataFrame())
     if tab is None or tab.empty:

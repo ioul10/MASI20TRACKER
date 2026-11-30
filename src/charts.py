@@ -98,10 +98,11 @@ def _trace_indice(t, bougies=False, largeur=2.0):
                           decreasing=dict(line=dict(color=C.DOWN, width=1), fillcolor=C.DOWN))
 
 
-def _ligne_indice(fig, t, secondaire=True, bougies=False):
+def _ligne_indice(fig, t, secondaire=True, bougies=False, row=None):
     """Le MASI 20 sur l'axe de droite (comme dans l'Excel), en courbe ou en chandeliers."""
-    fig.add_trace(_trace_indice(t, bougies), secondary_y=secondaire)
-    fig.update_yaxes(title_text="MASI 20 (pts)", showgrid=False, secondary_y=True, tickformat=",.0f")
+    rc = dict(row=row, col=1) if row else {}
+    fig.add_trace(_trace_indice(t, bougies), secondary_y=secondaire, **rc)
+    fig.update_yaxes(title_text="MASI 20 (pts)", showgrid=False, secondary_y=True, tickformat=",.0f", **rc)
 
 
 def indice_moyennes(t: pd.DataFrame, periodes=(5, 10, 20, 40), prefixe="mm", h=470, bougies=False) -> go.Figure:
@@ -116,25 +117,68 @@ def indice_moyennes(t: pd.DataFrame, periodes=(5, 10, 20, 40), prefixe="mm", h=4
     return _layout(fig, h)
 
 
-def rsi_barres(t: pd.DataFrame, n=14, h=420, bougies=False) -> go.Figure:
-    """RSI en barres (couleur = zone), seuils 30 / 50 / 70, MASI 20 en ligne."""
+def rsi_barres(t: pd.DataFrame, n=14, h=420, bougies=False, vol: pd.DataFrame | None = None) -> go.Figure:
+    """RSI en barres (couleur = zone), seuils 30 / 50 / 70, MASI 20 en ligne.
+    vol (date, volume, volume_gros) : volume des 20 valeurs du MASI 20 dans un panneau sous le RSI."""
     col = f"rsi{n}"
     v = t[col]
     couleurs = np.select([v >= 70, v >= 50, v > 30], ["#C23B3B", "#7FA7D9", "#B8C2D3"], "#12804A")
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    avec_vol = vol is not None and not vol.empty
+    if avec_vol:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.7, 0.3],
+                            specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+        rc = dict(row=1, col=1)
+    else:
+        fig = make_subplots(specs=[[{"secondary_y": True}]])
+        rc = {}
     for y0, y1, c in ((70, 100, "rgba(194,59,59,.07)"), (0, 30, "rgba(18,128,74,.07)")):
-        fig.add_hrect(y0=y0, y1=y1, fillcolor=c, line_width=0, layer="below")
+        fig.add_hrect(y0=y0, y1=y1, fillcolor=c, line_width=0, layer="below", **rc)
     fig.add_trace(go.Bar(x=t["date"], y=v, name=f"RSI {n}", marker_color=couleurs, hovertemplate="%{y:.0f}"),
-                  secondary_y=False)
-    _ligne_indice(fig, t, bougies=bougies)
+                  secondary_y=False, **rc)
+    _ligne_indice(fig, t, bougies=bougies, row=1 if avec_vol else None)
     for y, c, lab in ((70, C.DOWN, "70 · surachat"), (50, C.MUTED, "50"), (30, C.UP, "30 · survente")):
         fig.add_hline(y=y, line=dict(color=c, width=1, dash="dash"), annotation_text=lab,
-                      annotation_position="top left", annotation_font=dict(size=10, color=c))
-    fig.update_yaxes(range=[0, 100], tickvals=[0, 30, 50, 70, 100], title_text=f"RSI {n}", secondary_y=False)
+                      annotation_position="top left", annotation_font=dict(size=10, color=c), **rc)
+    fig.update_yaxes(range=[0, 100], tickvals=[0, 30, 50, 70, 100], title_text=f"RSI {n}", secondary_y=False, **rc)
+    if avec_vol:
+        w = vol.set_index("date").reindex(t["date"])
+        fig.add_trace(go.Bar(x=t["date"], y=(w["volume"] - w["volume_gros"].fillna(0)) / 1e6, name="Volume MASI 20 · courant",
+                             marker_color="#5B7DB1", hovertemplate="%{y:,.1f} M MAD"), row=2, col=1)
+        fig.add_trace(go.Bar(x=t["date"], y=w["volume_gros"] / 1e6, name="Volume MASI 20 · grosses transactions",
+                             marker_color=C.GOLD, hovertemplate="%{y:,.1f} M MAD"), row=2, col=1)
+        fig.update_yaxes(title_text="Volume (M MAD)", tickformat=",.0f", rangemode="tozero", row=2, col=1)
+    _axes_dates(fig, t["date"])
+    fig = _layout(fig, h + (170 if avec_vol else 0))
+    fig.update_layout(bargap=0.15, barmode="stack")
+    fig.update_yaxes(tickformat=".0f", secondary_y=False, **rc)
+    if avec_vol:
+        fig.update_yaxes(tickformat=",.0f", row=2, col=1)
+    return fig
+
+
+def bollinger(t: pd.DataFrame, n=20, k=2.0, h=420, bougies=False) -> go.Figure:
+    """Bandes de Bollinger classiques : moyenne mobile n séances ± k écarts-types, MASI 20 en courbe ou chandeliers.
+    Colonnes attendues : bb_mm, bb_haut, bb_bas. Points : clôtures hors des bandes."""
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=t["date"], y=t["bb_haut"], name=f"Bande haute (MM {n} + {k:g} σ)",
+                             line=dict(color="#7FA7D9", width=1.2), hovertemplate="%{y:,.2f}"))
+    fig.add_trace(go.Scatter(x=t["date"], y=t["bb_bas"], name=f"Bande basse (MM {n} − {k:g} σ)",
+                             line=dict(color="#7FA7D9", width=1.2), fill="tonexty", fillcolor="rgba(127,167,217,.14)",
+                             hovertemplate="%{y:,.2f}"))
+    fig.add_trace(go.Scatter(x=t["date"], y=t["bb_mm"], name=f"MM {n}", line=dict(color=C.GOLD, width=1.4, dash="dash"),
+                             hovertemplate="%{y:,.2f}"))
+    fig.add_trace(_trace_indice(t, bougies, 2.2))
+    haut = t[t["cloture"] > t["bb_haut"]]
+    bas = t[t["cloture"] < t["bb_bas"]]
+    if len(haut):
+        fig.add_trace(go.Scatter(x=haut["date"], y=haut["cloture"], mode="markers", name="Clôture au-dessus de la bande",
+                                 marker=dict(color=C.DOWN, size=8, symbol="triangle-down"), hovertemplate="%{y:,.2f}"))
+    if len(bas):
+        fig.add_trace(go.Scatter(x=bas["date"], y=bas["cloture"], mode="markers", name="Clôture sous la bande",
+                                 marker=dict(color=C.UP, size=8, symbol="triangle-up"), hovertemplate="%{y:,.2f}"))
     _axes_dates(fig, t["date"])
     fig = _layout(fig, h)
-    fig.update_layout(bargap=0.15)
-    fig.update_yaxes(tickformat=".0f", secondary_y=False)
+    fig.update_yaxes(tickformat=",.0f")
     return fig
 
 
@@ -391,6 +435,118 @@ def futures_semaine(fj: pd.DataFrame, h=360) -> go.Figure:
                       legend=dict(orientation="h", yanchor="top", y=-0.1, xanchor="left", x=0))
     fig.update_yaxes(range=[lo - pad, hi + pad])
     return fig
+
+
+# ------------------------------------------------------------------ futures : vue de la semaine
+GRIS_AVANT = "#B8C2D3"
+
+
+def _j(d) -> str:
+    return f"{pd.Timestamp(d):%d/%m}"
+
+
+def fut_h_spot(h: dict, ht=250) -> go.Figure:
+    """MASI 20 spot : clôtures de la semaine, étiquetées."""
+    s = h["spot"]
+    fig = go.Figure(go.Scatter(x=[_j(d) for d in s["date"]], y=s["cloture"], mode="lines+markers+text",
+                               line=dict(color=C.NAVY, width=2.6, shape="spline", smoothing=0.5),
+                               marker=dict(size=9, color=C.NAVY, line=dict(color="white", width=2)),
+                               text=[nombre(v) for v in s["cloture"]], textposition="top center",
+                               textfont=dict(size=11, color=C.INK), fill="tozeroy", fillcolor="rgba(11,35,64,.06)",
+                               hovertemplate="%{x} : %{y:,.2f}<extra></extra>", name="MASI 20"))
+    lo, hi = s["cloture"].min(), s["cloture"].max()
+    pad = max((hi - lo) * 0.5, 2)
+    fig = _layout(fig, ht, hovermode="closest")
+    fig.update_yaxes(range=[lo - pad * 1.4, hi + pad * 1.6], tickformat=",.0f", showticklabels=False, showgrid=False)
+    fig.update_xaxes(range=[-0.35, len(s) - 0.65])
+    fig.update_layout(showlegend=False, margin=dict(l=14, r=14, t=8, b=30))
+    return fig
+
+
+def fut_h_volumes(h: dict, ht=250) -> go.Figure:
+    """Volume des dernières semaines (M MAD), contrats en étiquette sous l'axe."""
+    g = h["semaines"]
+    cur = g["sem"] == h["debut"]
+    fig = go.Figure(go.Bar(x=g["libelle"], y=g["volume"] / 1e6, marker_color=np.where(cur, C.GOLD, GRIS_AVANT),
+                           text=[f"<b>{nombre(v / 1e6, 2)}</b>" for v in g["volume"]], textposition="outside",
+                           textfont=dict(size=12, color=C.INK), width=0.5,
+                           customdata=g["contrats"], hovertemplate="%{x}<br>%{y:,.2f} M MAD · %{customdata:,.0f} contrats<extra></extra>"))
+    fig = _layout(fig, ht, hovermode="closest")
+    fig.update_xaxes(ticktext=[f"{l}<br><span style='font-size:10px'>{nombre(c, 0)} contrats</span>" for l, c in zip(g["libelle"], g["contrats"])],
+                     tickvals=list(g["libelle"]))
+    fig.update_yaxes(title_text="M MAD", rangemode="tozero", range=[0, max(g["volume"].max() / 1e6 * 1.25, 1)])
+    fig.update_layout(showlegend=False, margin=dict(l=4, r=4, t=8, b=48))
+    return fig
+
+
+def fut_h_oi(h: dict, ht=270) -> go.Figure:
+    """Positions ouvertes par échéance : avant la semaine (gris) et fin de semaine."""
+    e = h["echeances"]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=e["contrat"], y=e["oi_debut"], name=f"{_j(h['ref'])}", marker_color=GRIS_AVANT,
+                         text=[nombre(v, 0) for v in e["oi_debut"]], textposition="outside", textfont=dict(size=11, color=C.MUTED)))
+    fig.add_trace(go.Bar(x=e["contrat"], y=e["oi_fin"], name=f"{_j(h['fin'])}", marker_color=C.NAVY,
+                         text=[f"<b>{nombre(v, 0)}</b>" for v in e["oi_fin"]], textposition="outside", textfont=dict(size=11, color=C.INK)))
+    fig = _layout(fig, ht)
+    fig.update_xaxes(ticktext=[f"<b>{c}</b><br>Δ {nombre(d, 0, True) if pd.notna(d) else '–'}" for c, d in zip(e["contrat"], e["delta_oi"])],
+                     tickvals=list(e["contrat"]))
+    fig.update_yaxes(range=[0, e[["oi_debut", "oi_fin"]].max().max() * 1.2], title_text="contrats")
+    fig.update_layout(barmode="group", bargap=0.3, bargroupgap=0.06, margin=dict(l=4, r=4, t=8, b=48))
+    return fig
+
+
+def fut_h_base(h: dict, ht=270) -> go.Figure:
+    """Base (future − spot, en points) par échéance : avant la semaine et fin de semaine."""
+    e = h["echeances"].iloc[::-1]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=e["contrat"], x=e["base_debut"], orientation="h", name=f"{_j(h['ref'])}", marker_color=GRIS_AVANT,
+                         text=[nombre(v, 2, True) for v in e["base_debut"]], textposition="outside", textfont=dict(size=11, color=C.MUTED)))
+    fig.add_trace(go.Bar(y=e["contrat"], x=e["base_fin"], orientation="h", name=f"{_j(h['fin'])}", marker_color=C.GOLD,
+                         text=[f"<b>{nombre(v, 2, True)}</b>" for v in e["base_fin"]], textposition="outside",
+                         textfont=dict(size=11, color=C.INK)))
+    m = np.nanmax(np.abs(e[["base_debut", "base_fin"]].to_numpy(dtype=float))) if len(e) else 1
+    fig.add_vline(x=0, line=dict(color=C.MUTED, width=1))
+    fig = _layout(fig, ht, hovermode="closest")
+    fig.update_xaxes(range=[-m * 1.45, m * 1.45] if (e["base_fin"] < 0).any() and (e["base_fin"] > 0).any()
+                     else ([-m * 1.45, 0.5] if (e[["base_debut", "base_fin"]] <= 0).all().all() else [-0.5, m * 1.45]),
+                     title_text="points d'indice", zeroline=False)
+    fig.update_layout(barmode="group", bargap=0.25, bargroupgap=0.06, margin=dict(l=4, r=4, t=8, b=30))
+    return fig
+
+
+def fut_h_clotures(h: dict, ht=330) -> go.Figure:
+    """Clôtures séance par séance : MASI 20 et chaque échéance."""
+    j = h["jours"]
+    fig = go.Figure(go.Scatter(x=[_j(d) for d in h["spot"]["date"]], y=h["spot"]["cloture"], name="MASI 20",
+                               mode="lines+markers", line=dict(color=C.INK, width=3), marker=dict(size=7)))
+    for i, (t, g) in enumerate(sorted(j.groupby("ticker"), key=lambda kv: echeance_de(kv[0]))):
+        fig.add_trace(go.Scatter(x=[_j(d) for d in g["date"]], y=g["cloture"], name=F.libelle(t), mode="lines+markers",
+                                 line=dict(color=F.couleur(t), width=2, dash="dash" if i == 3 else "solid"), marker=dict(size=6)))
+    fig = _layout(fig, ht)
+    fig.update_yaxes(tickformat=",.0f")
+    return fig
+
+
+def fut_h_base_jours(h: dict, ht=330) -> go.Figure:
+    """Base (points) séance par séance pour chaque échéance."""
+    j = h["jours"]
+    fig = go.Figure()
+    for i, (t, g) in enumerate(sorted(j.groupby("ticker"), key=lambda kv: echeance_de(kv[0]))):
+        fig.add_trace(go.Scatter(x=[_j(d) for d in g["date"]], y=g["base"], name=F.libelle(t), mode="lines+markers",
+                                 line=dict(color=F.couleur(t), width=2, dash="dash" if i == 3 else "solid"), marker=dict(size=6)))
+        z = g.iloc[-1]
+        fig.add_annotation(x=_j(z["date"]), y=z["base"], text=f"<b>{nombre(z['base'], 2, True)}</b>", showarrow=False,
+                           xanchor="left", xshift=8, font=dict(size=11, color=F.couleur(t)))
+    fig.add_hline(y=0, line=dict(color=C.MUTED, width=1))
+    fig = _layout(fig, ht)
+    fig.update_yaxes(title_text="points (future − spot)", tickformat="+.0f")
+    fig.update_layout(margin=dict(l=0, r=50, t=6, b=34))
+    return fig
+
+
+def echeance_de(t):
+    e = F.echeance(t)[1]
+    return e if e is not None else pd.Timestamp("2100-01-01")
 
 
 # ---------------------------------------------------------------- liquidité

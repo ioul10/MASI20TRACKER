@@ -96,6 +96,13 @@ def donnees(db: dict, fin) -> dict:
 
     # ---- base 100 : MASI 20 (table masi20) et MASI (table indices), séances communes
     d["base100"] = base100(db, fin)
+    # ---- marché à terme : vue de la semaine
+    try:
+        from . import futures as F
+        ff = F.avec_base(F.preparer(db["futures"], db["futures_trades"]), m20)
+        d["fut"] = F.hebdo(ff, m20, fin) if not ff.empty else {}
+    except Exception:
+        d["fut"] = {}
     d["essentiel"] = essentiel(d)
     return d
 
@@ -229,6 +236,96 @@ def fig_contributions(d: dict):
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("Contribution à la variation du MASI 20 (pb) · or = valeur portée par des grosses transactions", fontsize=8)
     ax.tick_params(axis="y", labelsize=7.5)
+    fig.tight_layout()
+    return fig
+
+
+def fig_futures(h: dict):
+    """Marché à terme : 4 panneaux (spot, volume hebdo, positions ouvertes, base) puis détail par séance."""
+    RW, plt = _plt()
+    from . import futures as F
+    e = h["echeances"]
+    fig, ax = plt.subplots(2, 2, figsize=(8.5, 5.6))
+    gris = "#B8C2D3"
+    # spot
+    a = ax[0, 0]
+    s = h["spot"]
+    xs = list(range(len(s)))
+    a.plot(xs, s["cloture"], color=C.NAVY, lw=2.2, marker="o", ms=4)
+    a.fill_between(xs, s["cloture"], s["cloture"].min() - (s["cloture"].max() - s["cloture"].min() + 2), color=C.NAVY, alpha=0.06)
+    for x, v in zip(xs, s["cloture"]):
+        a.annotate(nombre(v), (x, v), textcoords="offset points", xytext=(0, 6), ha="center", fontsize=7)
+    a.set_xticks(xs)
+    a.set_xticklabels([f"{d:%d/%m}" for d in s["date"]], fontsize=7)
+    a.set_yticks([])
+    lo, hi = s["cloture"].min(), s["cloture"].max()
+    pad = max(hi - lo, 2)
+    a.set_ylim(lo - pad * 0.6, hi + pad * 0.6)
+    a.set_title(f"MASI 20 spot · {pct(h['spot_var'])} vs {h['ref']:%d/%m}", fontsize=8.5, loc="left")
+    # volume hebdo
+    a = ax[0, 1]
+    g = h["semaines"]
+    cols = [C.GOLD if sem == h["debut"] else gris for sem in g["sem"]]
+    a.bar(range(len(g)), g["volume"] / 1e6, color=cols, width=0.55)
+    for i, (v, c) in enumerate(zip(g["volume"], g["contrats"])):
+        a.text(i, v / 1e6, f"{nombre(v / 1e6, 2)}", ha="center", va="bottom", fontsize=7.5, fontweight="bold")
+    a.set_xticks(range(len(g)))
+    a.set_xticklabels([f"{l}\n{nombre(c, 0)} contrats" for l, c in zip(g["libelle"], g["contrats"])], fontsize=7)
+    a.set_ylim(0, max(g["volume"].max() / 1e6 * 1.25, 1))
+    a.set_title("Volume hebdomadaire (M MAD)", fontsize=8.5, loc="left")
+    # positions ouvertes
+    a = ax[1, 0]
+    xs = np.arange(len(e))
+    a.bar(xs - 0.19, e["oi_debut"], width=0.36, color=gris, label=f"{h['ref']:%d/%m}")
+    a.bar(xs + 0.19, e["oi_fin"], width=0.36, color=C.NAVY, label=f"{h['fin']:%d/%m}")
+    for x, v in zip(xs, e["oi_fin"]):
+        a.text(x + 0.19, v, nombre(v, 0), ha="center", va="bottom", fontsize=7, fontweight="bold")
+    a.set_xticks(xs)
+    a.set_xticklabels([f"{c}\nΔ {nombre(dd, 0, True) if pd.notna(dd) else '–'}" for c, dd in zip(e["contrat"], e["delta_oi"])], fontsize=7)
+    a.set_ylim(0, e[["oi_debut", "oi_fin"]].max().max() * 1.2)
+    a.legend(frameon=False, fontsize=7, loc="upper right")
+    a.set_title("Positions ouvertes par échéance (contrats)", fontsize=8.5, loc="left")
+    # base
+    a = ax[1, 1]
+    ys = np.arange(len(e))[::-1]
+    a.barh(ys + 0.19, e["base_debut"], height=0.36, color=gris, label=f"{h['ref']:%d/%m}")
+    a.barh(ys - 0.19, e["base_fin"], height=0.36, color=C.GOLD, label=f"{h['fin']:%d/%m}")
+    for y, v in zip(ys, e["base_fin"]):
+        if pd.notna(v):
+            a.text(v + (0.15 if v >= 0 else -0.15), y - 0.19, nombre(v, 2, True).replace("-", "−"), va="center",
+                   ha="left" if v >= 0 else "right", fontsize=7, fontweight="bold")
+    a.axvline(0, color="#8A94A6", lw=0.8)
+    a.set_yticks(ys)
+    a.set_yticklabels(e["contrat"], fontsize=7.5)
+    m = np.nanmax(np.abs(e[["base_debut", "base_fin"]].to_numpy(dtype=float))) if len(e) else 1
+    a.set_xlim(-m * 1.5, m * 1.5 if (e["base_fin"] > 0).any() else m * 0.3)
+    a.grid(axis="y", visible=False)
+    a.legend(frameon=False, fontsize=7, loc="lower right")
+    a.set_title("Base : future − spot (points)", fontsize=8.5, loc="left")
+    fig.tight_layout()
+    return fig
+
+
+def fig_futures_jours(h: dict):
+    RW, plt = _plt()
+    from . import futures as F
+    j = h["jours"]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(8.5, 2.8))
+    s = h["spot"]
+    lab = [f"{d:%d/%m}" for d in s["date"]]
+    a1.plot(lab, s["cloture"], color=C.INK, lw=2.4, marker="o", ms=3, label="MASI 20")
+    for i, (t, g) in enumerate(sorted(j.groupby("ticker"), key=lambda kv: F.echeance(kv[0])[1] or pd.Timestamp("2100"))):
+        x = [f"{d:%d/%m}" for d in g["date"]]
+        a1.plot(x, g["cloture"], color=F.couleur(t), lw=1.6, marker="o", ms=2.5, label=F.libelle(t), ls="--" if i == 3 else "-")
+        a2.plot(x, g["base"], color=F.couleur(t), lw=1.6, marker="o", ms=2.5, label=F.libelle(t), ls="--" if i == 3 else "-")
+        a2.annotate(nombre(g["base"].iloc[-1], 2, True).replace("-", "−"), (x[-1], g["base"].iloc[-1]), xytext=(4, 0),
+                    textcoords="offset points", fontsize=6.5, color=F.couleur(t), va="center")
+    a2.axhline(0, color="#8A94A6", lw=0.8)
+    a1.set_title("Clôtures (points d'indice)", fontsize=8.5, loc="left")
+    a2.set_title("Base par séance (points)", fontsize=8.5, loc="left")
+    for a in (a1, a2):
+        a.tick_params(labelsize=7)
+    a1.legend(frameon=False, fontsize=6.5, ncol=3, loc="best")
     fig.tight_layout()
     return fig
 
@@ -422,8 +519,23 @@ def docx(d: dict, avis: str, points: str = "", auteur: str = "") -> bytes:
     h1("Le marché à terme", "3")
     fu = o.get("futures") or {}
     tab = fu.get("tableau", pd.DataFrame())
+    hf = d.get("fut") or {}
+    if hf:
+        from . import futures as F
+        e = hf["echeances"]
+        texte([("Lecture desk · ",), F.lecture_desk(hf)])
+        RW._table(doc, ["MASI 20 spot", "Volume de la semaine", "Transactions", "Positions ouvertes"],
+                  [[f"{nombre(hf['spot_fin'])} pts ({pct(hf['spot_var'])})",
+                    (mad(hf["volume"]) + f" · {nombre(hf['contrats'], 0)} contrats") if hf["volume"] else "Aucune transaction",
+                    nombre(hf["transactions"], 0),
+                    f"{nombre(e['oi_fin'].sum(), 0)} ({nombre(e['delta_oi'].sum(), 0, True)})"]],
+                  [4.2, 5.0, 3.0, 5.2])
+        image(fig_futures(hf), 16.5)
+        h2("Détail par séance")
+        image(fig_futures_jours(hf), 16.5)
     if tab is None or tab.empty:
-        texte(["Aucun bulletin du marché à terme sur la semaine."])
+        if not hf:
+            texte(["Aucun bulletin du marché à terme sur la semaine."])
     else:
         RW._table(doc, ["Échéance", "Clôture", "Var. sem.", "Base", "Positions", "Δ pos.", "Volume", "Lecture"],
                   [[r.contrat, f"{nombre(r.cloture)} pts", (pct(r.var_semaine), r.var_semaine), pct(r.base_pct),
