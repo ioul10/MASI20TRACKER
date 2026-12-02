@@ -14,8 +14,9 @@ if m20.empty:
     st.info("Aucune donnée. Importez des bulletins.")
     st.stop()
 tech = T.indicateurs(m20)
-# bandes de Bollinger classiques : MM 20 ± 2 écarts-types (calculées sur tout l'historique)
-BB_N, BB_K = 20, 2.0
+# bandes de Bollinger : MM n ± 2 écarts-types, n au choix 20 (classique), 10 ou 5 (calculées sur tout l'historique)
+BB_N = {"MM 10": 10, "MM 5": 5}.get(st.session_state.get("bb_n"), 20)
+BB_K = 2.0
 _sd = tech["cloture"].rolling(BB_N).std(ddof=0)
 tech["bb_mm"] = tech["cloture"].rolling(BB_N).mean()
 tech["bb_haut"], tech["bb_bas"] = tech["bb_mm"] + BB_K * _sd, tech["bb_mm"] - BB_K * _sd
@@ -171,9 +172,17 @@ if choix4 == "Bollinger":
 **calme** (bandes serrées) et de **nervosité** (bandes larges).
 
 **Calcul (Bollinger classique)**
-- bande centrale = **moyenne mobile 20 séances** des clôtures ;
-- bande haute = MM 20 **+ 2 écarts-types** des 20 dernières clôtures ;
-- bande basse = MM 20 **− 2 écarts-types**.
+- bande centrale = **moyenne mobile {BB_N} séances** des clôtures ;
+- bande haute = MM {BB_N} **+ 2 écarts-types** des {BB_N} dernières clôtures ;
+- bande basse = MM {BB_N} **− 2 écarts-types**.
+
+**Le choix de la moyenne**
+- **MM 20** (≈ un mois) : le réglage classique de Bollinger, le plus fiable ;
+- **MM 10** (≈ deux semaines) : bandes plus proches du cours, réagit plus vite ;
+- **MM 5** (une semaine) : très réactive, à lire comme un indicateur de très court terme. Attention : avec 5 clôtures
+  et 2 écarts-types, la clôture **ne peut mathématiquement pas sortir des bandes** (au plus elle les touche,
+  car l'écart maximal est √(5 − 1) = 2 écarts-types). Avec la MM 5, on lit donc surtout **la largeur des bandes**
+  et la position de l'indice dans le canal, pas les sorties.
 
 Statistiquement, environ 95 % des clôtures restent entre les deux bandes.
 
@@ -204,6 +213,7 @@ Plusieurs barres d'affilée hors de la bande grise = **mouvement de fond** ; un 
 **Aujourd'hui** : **{pct(z['var_5j'])}**, régime **{regime}**."""
 choix4 = entete("4 · Variation sur 5 séances ou bandes de Bollinger", role4, ["Variation 5 séances", "Bollinger"], "v5_bb")
 if choix4 == "Bollinger":
+    st.segmented_control("Moyenne des bandes", ["MM 20", "MM 10", "MM 5"], default="MM 20", key="bb_n")
     st.plotly_chart(G.bollinger(vue, BB_N, BB_K, bougies=bougies), width="stretch", config=G.CFG)
 else:
     st.plotly_chart(G.var5_barres(vue, bougies=bougies), width="stretch", config=G.CFG)
