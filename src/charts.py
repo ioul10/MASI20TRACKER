@@ -146,6 +146,11 @@ def rsi_barres(t: pd.DataFrame, n=14, h=420, bougies=False, vol: pd.DataFrame | 
                              marker_color="#5B7DB1", hovertemplate="%{y:,.1f} M MAD"), row=2, col=1)
         fig.add_trace(go.Bar(x=t["date"], y=w["volume_gros"] / 1e6, name="Volume MASI 20 · grosses transactions",
                              marker_color=C.GOLD, hovertemplate="%{y:,.1f} M MAD"), row=2, col=1)
+        mm = vol.sort_values("date").set_index("date")["volume"].rolling(5, min_periods=3).mean().reindex(t["date"])
+        if mm.notna().any():
+            fig.add_trace(go.Scatter(x=t["date"], y=mm / 1e6, name="Volume MASI 20 · moyenne 5 séances", mode="lines",
+                                     line=dict(color="#6250D6", width=2), connectgaps=True,
+                                     hovertemplate="moy. 5 séances : %{y:,.1f} M MAD"), row=2, col=1)
         fig.update_yaxes(title_text="Volume (M MAD)", tickformat=",.0f", rangemode="tozero", row=2, col=1)
     _axes_dates(fig, t["date"])
     fig = _layout(fig, h + (170 if avec_vol else 0))
