@@ -2,6 +2,7 @@ import pandas as pd
 import streamlit as st
 
 from src import charts as G
+from src import marche as M
 from src import technique as T
 from src import ui
 from src.fmt import date_courte, nombre, pct
@@ -13,6 +14,12 @@ if m20.empty:
     st.info("Aucune donnée. Importez des bulletins.")
     st.stop()
 tech = T.indicateurs(m20)
+# bandes de Bollinger classiques : MM 20 ± 2 écarts-types (calculées sur tout l'historique)
+BB_N, BB_K = 20, 2.0
+_sd = tech["cloture"].rolling(BB_N).std(ddof=0)
+tech["bb_mm"] = tech["cloture"].rolling(BB_N).mean()
+tech["bb_haut"], tech["bb_bas"] = tech["bb_mm"] + BB_K * _sd, tech["bb_mm"] - BB_K * _sd
+tech["bb_pctb"] = (tech["cloture"] - tech["bb_bas"]) / (tech["bb_haut"] - tech["bb_bas"])
 z = tech.iloc[-1]
 ui.page("Indice & technique", "Le MASI 20, ses moyennes mobiles, le RSI, l'ATR et la variation sur 5 séances",
         tech["date"].iloc[-1], theme="trading")
@@ -20,7 +27,8 @@ ui.page("Indice & technique", "Le MASI 20, ses moyennes mobiles, le RSI, l'ATR e
 
 def entete(titre: str, role: str, choix: list | None = None, key: str | None = None):
     """Titre de section + choix de la période (facultatif) + bouton « Rôle de la méthode »."""
-    a, m, b = st.columns([4, 1.3, 1], vertical_alignment="bottom")
+    large = bool(choix) and max(len(c) for c in choix) > 8
+    a, m, b = st.columns([3.4, 2.1, 1] if large else [4, 1.3, 1], vertical_alignment="bottom")
     with a:
         ui.section(titre)
     sel = m.segmented_control(key, choix, default=choix[0], key=key, label_visibility="collapsed") if choix else None
@@ -111,7 +119,19 @@ entete("2 · RSI (force relative)",
 
 **Aujourd'hui** : RSI 14 = **{nombre(z['rsi14'], 0)}** ({zone_rsi(z['rsi14'])}), RSI 5 = **{nombre(z['rsi5'], 0)}** ({zone_rsi(z['rsi5'])}).""",
        ["RSI 14", "RSI 5"], "rsi_n")
-st.plotly_chart(G.rsi_barres(vue, rn, bougies=bougies), width="stretch", config=G.CFG)
+montrer_vol = st.toggle("Afficher l'évolution du volume du MASI 20 sous le RSI", value=True, key="rsi_vol")
+vol20 = None
+try:
+    _v = M.gt_par_seance(db) if montrer_vol else pd.DataFrame()
+    vol20 = _v.rename(columns={"volume_masi20": "volume", "gros_masi20": "volume_gros"})[["date", "volume", "volume_gros"]] \
+        if not _v.empty else None
+except Exception:
+    vol20 = None
+st.plotly_chart(G.rsi_barres(vue, rn, bougies=bougies, vol=vol20), width="stretch", config=G.CFG)
+if vol20 is not None:
+    st.caption("Panneau du bas : volume des 20 valeurs du MASI 20 (marché central, hors blocs), en bleu le volume courant, "
+               "en or les grosses transactions ; la ligne suit la moyenne des 5 dernières séances. "
+               "Disponible pour les séances dont le bulletin de la cote est importé.")
 
 # ------------------------------------------------------------ 3. ATR
 an = 5 if st.session_state.get("atr_n") == "ATR 5" else 14
@@ -139,9 +159,36 @@ if manq:
     ui.note(f"{manq} séance(s) de la période sans plus haut ni plus bas (barres pâles) : ATR estimé à partir des clôtures. "
             "Complétez-les dans la page <b>Import des bulletins → Compléter les hauts et les bas</b>.")
 
-# ------------------------------------------------------------ 4. Variation 5 jours
-entete("4 · Variation sur 5 séances",
-       f"""**À quoi ça sert** : résumer **le mouvement de la semaine glissante** et classer le marché en trois régimes.
+# ------------------------------------------------------------ 4. Variation 5 jours ou Bollinger
+choix4 = st.session_state.get("v5_bb") or "Variation 5 séances"
+if choix4 == "Bollinger":
+    pb = z["bb_pctb"]
+    pos = ("au-dessus de la bande haute" if pb > 1 else "sous la bande basse" if pb < 0 else
+           "dans la moitié haute du canal" if pb >= 0.5 else "dans la moitié basse du canal") if pd.notna(pb) else "–"
+    larg = (z["bb_haut"] - z["bb_bas"]) / z["bb_mm"] if pd.notna(z["bb_mm"]) else float("nan")
+    larg_med = ((tech["bb_haut"] - tech["bb_bas"]) / tech["bb_mm"]).tail(120).median()
+    role4 = f"""**À quoi ça sert** : situer l'indice **par rapport à sa zone de fluctuation normale** et repérer les phases de
+**calme** (bandes serrées) et de **nervosité** (bandes larges).
+
+**Calcul (Bollinger classique)**
+- bande centrale = **moyenne mobile 20 séances** des clôtures ;
+- bande haute = MM 20 **+ 2 écarts-types** des 20 dernières clôtures ;
+- bande basse = MM 20 **− 2 écarts-types**.
+
+Statistiquement, environ 95 % des clôtures restent entre les deux bandes.
+
+**Lecture**
+- clôture **au-dessus de la bande haute** (triangle rouge) : mouvement **excessif à la hausse**, risque de reprise de souffle ;
+- clôture **sous la bande basse** (triangle vert) : mouvement **excessif à la baisse**, rebond possible ;
+- **bandes qui se resserrent** (« squeeze ») : marché calme, un mouvement fort se prépare souvent ;
+- dans une **tendance forte**, l'indice peut « longer » une bande plusieurs séances : ce n'est pas un signal de retournement.
+
+**Limite** : comme le RSI, à confirmer avec la tendance (moyennes mobiles) et le volume.
+
+**Aujourd'hui** : MASI 20 **{pos}** (%B = {nombre(pb * 100, 0)} %) ; bandes à **{nombre(z['bb_bas'])}** / **{nombre(z['bb_haut'])}** pts ;
+largeur **{pct(larg, 1, False)}** de l'indice (médiane 120 séances : {pct(larg_med, 1, False)})."""
+else:
+    role4 = f"""**À quoi ça sert** : résumer **le mouvement de la semaine glissante** et classer le marché en trois régimes.
 
 **Calcul** : variation 5 séances = clôture du jour ÷ clôture d'il y a 5 séances − 1.
 
@@ -154,8 +201,12 @@ Plusieurs barres d'affilée hors de la bande grise = **mouvement de fond** ; un 
 
 **Limite** : fenêtre glissante, une seule grosse séance reste « dans » la variation pendant 5 séances.
 
-**Aujourd'hui** : **{pct(z['var_5j'])}**, régime **{regime}**.""")
-st.plotly_chart(G.var5_barres(vue, bougies=bougies), width="stretch", config=G.CFG)
+**Aujourd'hui** : **{pct(z['var_5j'])}**, régime **{regime}**."""
+choix4 = entete("4 · Variation sur 5 séances ou bandes de Bollinger", role4, ["Variation 5 séances", "Bollinger"], "v5_bb")
+if choix4 == "Bollinger":
+    st.plotly_chart(G.bollinger(vue, BB_N, BB_K, bougies=bougies), width="stretch", config=G.CFG)
+else:
+    st.plotly_chart(G.var5_barres(vue, bougies=bougies), width="stretch", config=G.CFG)
 
 # ------------------------------------------------------------ tableau
 ui.section("Dernières séances")
