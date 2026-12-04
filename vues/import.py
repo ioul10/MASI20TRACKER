@@ -182,9 +182,10 @@ reconstituée à la variation publiée, signalent les doublons et les variations
 
     if st.button("Valider l'import", type="primary"):
         n = 0
-        with st.spinner("Enregistrement…"):
-            for nom, (ok, contenu, rep, h, b) in valider.items():
-                if ok:
+        choisis = [v for v in valider.values() if v[0]]
+        with st.spinner(f"Enregistrement de {len(choisis)} bulletin(s) et sauvegarde GitHub en un seul envoi…"):
+            with store.lot(f"Import de {len(choisis)} bulletin(s)"):
+                for ok, contenu, rep, h, b in choisis:
                     importer.enregistrer(rep, contenu, f"{rep.type}_{rep.seance:%Y%m%d}.pdf", h, b)
                     n += 1
         ui.vider_cache()
