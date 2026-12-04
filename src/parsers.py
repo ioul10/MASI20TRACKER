@@ -77,8 +77,22 @@ def _lignes(page) -> list[list[str]]:
             else:
                 toks.append(w["text"])
             prev = w
-        out.append(toks)
+        out.append(_dedoubler(toks))
     return out
+
+
+def _double(mot: str) -> bool:
+    return len(mot) >= 2 and len(mot) % 2 == 0 and mot[::2] == mot[1::2]
+
+
+def _dedoubler(toks: list[str]) -> list[str]:
+    """Certains bulletins écrivent leurs titres en « faux gras » : chaque caractère est imprimé
+    deux fois (« MMAARRCCHHEE PPRRIINNCCIIPPAALL »). Une ligne dont TOUS les mots sont doublés
+    est remise au propre ; une ligne de données (noms, chiffres) n'est jamais touchée."""
+    mots = [m for t in toks for m in t.split(" ")]
+    if len("".join(mots)) >= 8 and all(_double(m) for m in mots):
+        return [" ".join(m[::2] for m in t.split(" ")) for t in toks]
+    return toks
 
 
 def _ouvrir(src) -> pdfplumber.PDF:
@@ -129,7 +143,9 @@ def _ligne_action(t: list[str], compartiment: str) -> dict | None:
     i_cyc = next((i for i, x in enumerate(avant) if x in {"C", "F"}), None)
     if i_cyc is not None and i_cyc + 1 < len(avant):
         nxt = avant[i_cyc + 1]
-        rec["dividende"] = to_num(nxt) if "," in nxt else None
+        # un dividende est suivi de son exercice (4 chiffres) ; sans dividende, le jeton suivant est le cours de référence
+        ex = avant[i_cyc + 2] if i_cyc + 2 < len(avant) else ""
+        rec["dividende"] = to_num(nxt) if "," in nxt and re.fullmatch(r"\d{4}", ex) else None
     return rec
 
 
@@ -138,6 +154,14 @@ def _ligne_flux(t: list[str]):
     Ligne de sous-total : libellé | quantité | volume | nb."""
     if len(t) == 5 and all(is_num(x) for x in t[1:]):
         return "niveau", t[0], to_num(t[1]), to_num(t[2]), to_num(t[3]), to_num(t[4])
+    if len(t) == 6 and all(is_num(x) for x in t[1:]):
+        # numéro de page imprimé sur la même ligne que la dernière transaction de la page :
+        # on retire le nombre en trop, à condition que cours × quantité retrouve le volume
+        for k in (2, 3):
+            r = t[:k] + t[k + 1:]
+            c, q, v = to_num(r[1]), to_num(r[2]), to_num(r[3])
+            if c and q and v and abs(c * q - v) < 0.06:
+                return "niveau", r[0], c, q, v, to_num(r[4])
     if len(t) == 4 and all(is_num(x) for x in t[1:]):
         return "total", t[0], None, to_num(t[1]), to_num(t[2]), to_num(t[3])
     return None
@@ -301,8 +325,10 @@ def detecter_type(src) -> str:
     pdf = _ouvrir(src)
     txt = pdf.pages[0].extract_text() or ""
     pdf.close()
+    # titres en « faux gras » (lettres doublées) : on les remet au propre avant de chercher
+    txt += " " + " ".join(m[::2] if _double(m) else m for m in txt.split())
     if "instruments dérivés" in txt or "FMASI20" in txt:
         return "futures"
-    if "Bulletin de la cote" in txt or "MARCHE PRINCIPAL" in txt:
+    if "Bulletin de la cote" in txt or "MARCHE PRINCIPAL" in txt or "Capital en" in txt:
         return "cote"
     raise ValueError("Document non reconnu (ni bulletin de la cote, ni bulletin des futures).")
