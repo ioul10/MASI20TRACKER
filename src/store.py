@@ -73,9 +73,43 @@ def save_bulletin(filename: str, content: bytes) -> None:
     _push_sans_bloquer(f"data/bulletins/{filename}", content, f"Bulletin {filename}")
 
 
+# ---------------------------------------------------------------- envoi groupé
+# Pendant un import, les écritures sont gardées en mémoire (une seule version par fichier)
+# puis envoyées à GitHub en UN seul commit à la fin, au lieu d'un envoi par table et par bulletin.
+_LOT: dict | None = None
+
+
+class lot:
+    """with store.lot("Import de 6 bulletins"): ... : un seul envoi GitHub à la sortie."""
+
+    def __init__(self, message: str = "Import MASI20TRACKER"):
+        self.message = message
+
+    def __enter__(self):
+        global _LOT
+        _LOT = {}
+        return self
+
+    def __exit__(self, *exc):
+        global _LOT
+        fichiers, _LOT = _LOT or {}, None
+        if not fichiers:
+            return False
+        try:
+            github_push_lot(fichiers, self.message)
+        except Exception as e:
+            # repli : envoi fichier par fichier
+            for path, content in fichiers.items():
+                _push_sans_bloquer(path, content, self.message)
+        return False
+
+
 def _push_sans_bloquer(path: str, content: bytes, message: str) -> None:
     """Les données sont toujours enregistrées sur le serveur ; un échec de
     sauvegarde GitHub est noté (et affiché) au lieu de faire planter l'import."""
+    if _LOT is not None:
+        _LOT[path] = content
+        return
     try:
         github_push(path, content, message)
     except Exception as e:  # réseau, droits…
@@ -151,6 +185,49 @@ def github_push(path: str, content: bytes, message: str) -> bool:
     if r.status_code not in (200, 201):
         raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
     return True
+
+
+def github_push_lot(fichiers: dict, message: str) -> bool:
+    """Envoie plusieurs fichiers en un seul commit (API Git Data : blobs, arbre, commit, référence)."""
+    tok, repo, branch = _secrets()
+    if not (tok and repo):
+        return False
+    from concurrent.futures import ThreadPoolExecutor
+    h = _headers(tok)
+    api = f"https://api.github.com/repos/{repo}/git"
+
+    def blob(item):
+        path, content = item
+        r = requests.post(f"{api}/blobs", headers=h, timeout=60,
+                          json={"content": base64.b64encode(content).decode(), "encoding": "base64"})
+        if r.status_code != 201:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+        return {"path": path, "mode": "100644", "type": "blob", "sha": r.json()["sha"]}
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        arbre = list(ex.map(blob, fichiers.items()))
+    for essai in range(2):   # si quelqu'un a poussé entre-temps, on recommence sur le nouveau commit
+        r = requests.get(f"{api}/ref/heads/{branch}", headers=h, timeout=20)
+        if r.status_code != 200:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+        parent = r.json()["object"]["sha"]
+        r = requests.get(f"{api}/commits/{parent}", headers=h, timeout=20)
+        if r.status_code != 200:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+        r = requests.post(f"{api}/trees", headers=h, timeout=60,
+                          json={"base_tree": r.json()["tree"]["sha"], "tree": arbre})
+        if r.status_code != 201:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+        r = requests.post(f"{api}/commits", headers=h, timeout=30,
+                          json={"message": message, "tree": r.json()["sha"], "parents": [parent]})
+        if r.status_code != 201:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+        r = requests.patch(f"{api}/refs/heads/{branch}", headers=h, timeout=30, json={"sha": r.json()["sha"]})
+        if r.status_code == 200:
+            return True
+        if r.status_code != 422 or essai:
+            raise GithubError(_expliquer(r.status_code, r.text, repo, branch))
+    return False
 
 
 def diagnostic_github() -> tuple[bool, list[str]]:

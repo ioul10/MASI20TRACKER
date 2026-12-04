@@ -24,13 +24,26 @@ class Rapport:
     tables: dict = field(default_factory=dict)          # données prêtes à enregistrer
 
 
+_LUS: dict = {}   # empreinte du PDF -> bulletin lu (la lecture d'un PDF de 20 pages prend plusieurs secondes)
+
+
+def _lu(fonction, contenu: bytes):
+    import hashlib
+    cle = (fonction.__name__, hashlib.sha1(contenu).hexdigest())
+    if cle not in _LUS:
+        if len(_LUS) > 40:
+            _LUS.clear()
+        _LUS[cle] = fonction(contenu)
+    return _LUS[cle]
+
+
 def analyser(contenu: bytes, nom_fichier: str = "") -> Rapport:
-    kind = detecter_type(contenu)
+    kind = _lu(detecter_type, contenu)
     return _analyser_cote(contenu) if kind == "cote" else _analyser_futures(contenu)
 
 
 def _analyser_cote(contenu: bytes) -> Rapport:
-    b = lire_cote(contenu)
+    b = _lu(lire_cote, contenu)
     d = pd.Timestamp(b.seance)
     rep = Rapport("cote", d)
     # 1. Les 20 valeurs du MASI 20 sont-elles retrouvées par ISIN ?
@@ -94,7 +107,7 @@ def _analyser_cote(contenu: bytes) -> Rapport:
 
 
 def _analyser_futures(contenu: bytes) -> Rapport:
-    b = lire_futures(contenu)
+    b = _lu(lire_futures, contenu)
     d = pd.Timestamp(b.seance)
     rep = Rapport("futures", d)
     rep.resume["Contrats"] = ", ".join(b.cours["ticker"])
