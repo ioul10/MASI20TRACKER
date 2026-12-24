@@ -2,8 +2,9 @@ name: Intégration des bulletins
 
 on:
   schedule:
-    - cron: "0 19 * * 1-5"    # lundi-vendredi, 19 h UTC (20 h à Casablanca)
-    - cron: "0 7 * * 2-6"     # rattrapage le lendemain matin, 7 h UTC
+    - cron: "0 16 * * 1-5"    # lundi-vendredi, 16 h UTC = 17 h à Casablanca
+    - cron: "0 18 * * 1-5"    # 2e essai à 19 h (Casablanca) si le bulletin n'était pas encore en ligne
+    - cron: "0 7 * * 2-6"     # rattrapage le lendemain matin, 8 h (Casablanca)
   workflow_dispatch:           # bouton « Run workflow » pour lancer à la main
     inputs:
       date:
