@@ -38,27 +38,102 @@ ENTETES = {"User-Agent": "Mozilla/5.0 (MASI20TRACKER; CDG Capital DRF)", "Accept
 BLOQUANTES = ("absentes du bulletin", "introuvable", "Aucun contrat")
 
 
+class ErreurReseau(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- certificat du site
+# Le serveur de la Bourse n'envoie pas le certificat « intermédiaire » de sa chaîne SSL.
+# Un navigateur va le chercher tout seul ; Python, non (d'où l'erreur SSLError).
+# On fait comme le navigateur : on lit dans le certificat du site l'adresse de son émetteur
+# (extension AIA), on télécharge cet intermédiaire et on l'ajoute aux autorités connues.
+# La vérification SSL reste complète : la chaîne doit toujours remonter à une autorité racine reconnue.
+_BUNDLE: str | None = None
+
+
+def _intermediaires(hote: str, port: int, base_pem: str, profondeur: int = 3) -> list[str]:
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+
+    cert = x509.load_pem_x509_certificate(ssl.get_server_certificate((hote, port)).encode())
+    connus = {c.subject for c in x509.load_pem_x509_certificates(base_pem.encode())}
+    chaine = []
+    for _ in range(profondeur):
+        if cert.issuer in connus:
+            break
+        try:
+            aia = cert.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+        except x509.ExtensionNotFound:
+            break
+        urls = [d.access_location.value for d in aia if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS]
+        if not urls:
+            break
+        brut = requests.get(urls[0], timeout=30).content
+        cert = (x509.load_pem_x509_certificate(brut) if brut.lstrip().startswith(b"-----")
+                else x509.load_der_x509_certificate(brut))
+        chaine.append(cert.public_bytes(Encoding.PEM).decode())
+    return chaine
+
+
+def _bundle(hote: str, port: int = 443, base: str | None = None) -> str:
+    """Fichier d'autorités = autorités habituelles (certifi) + intermédiaires manquants du site."""
+    global _BUNDLE
+    if _BUNDLE is None:
+        import tempfile
+        import certifi
+        base_pem = Path(base or certifi.where()).read_text()
+        inter = _intermediaires(hote, port, base_pem)
+        print(f"   certificat : {len(inter)} intermédiaire(s) ajouté(s) pour {hote}")
+        f = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False)
+        f.write(base_pem + "\n" + "\n".join(inter))
+        f.close()
+        _BUNDLE = f.name
+    return _BUNDLE
+
+
+def _get(url: str) -> requests.Response:
+    """GET avec vérification SSL ; en cas d'erreur de chaîne, complète la chaîne puis réessaie."""
+    from urllib.parse import urlparse
+    if _BUNDLE:
+        return requests.get(url, headers=ENTETES, timeout=60, verify=_BUNDLE)
+    try:
+        return requests.get(url, headers=ENTETES, timeout=60)
+    except requests.exceptions.SSLError:
+        return requests.get(url, headers=ENTETES, timeout=60, verify=_bundle(urlparse(url).hostname, urlparse(url).port or 443))
+
+
 def telecharger(d: date, kind: str) -> bytes | None:
-    """Le PDF du jour, ou None s'il n'est pas (encore) publié. Le dossier est celui du mois de la
-    séance ; on essaie aussi le mois suivant (bulletin du dernier jour du mois mis en ligne le 1er)."""
+    """Le PDF du jour, ou None s'il n'est pas (encore) publié (404 ou page HTML).
+    Le dossier est celui du mois de la séance ; on essaie aussi le mois suivant
+    (bulletin du dernier jour du mois mis en ligne le 1er).
+    Un problème de réseau, de certificat ou un refus du site lève ErreurReseau : le lancement
+    apparaît alors en rouge dans GitHub (au lieu d'un faux « non publié »)."""
     fichier = FICHIERS[kind].format(d=d)
     suivant = (d.replace(day=1) + timedelta(days=32)).replace(day=1)
     for mois in (f"{d:%Y-%m}", f"{suivant:%Y-%m}"):
         url = BASE.format(mois=mois, fichier=fichier)
+        derniere = ""
         for essai in range(3):
             try:
-                r = requests.get(url, headers=ENTETES, timeout=60)
+                r = _get(url)
             except requests.RequestException as e:
-                print(f"   réseau ({e.__class__.__name__}), nouvel essai…")
+                derniere = f"{e.__class__.__name__} : {str(e)[:300]}"
+                print(f"   réseau ({derniere}), nouvel essai…")
                 time.sleep(5 * (essai + 1))
                 continue
             if r.status_code == 200 and r.content[:4] == b"%PDF":
                 return r.content
             if r.status_code in (403, 429) or r.status_code >= 500:
-                print(f"   {url} -> HTTP {r.status_code}, nouvel essai…")
+                derniere = f"HTTP {r.status_code}"
+                print(f"   {url} -> {derniere}, nouvel essai…")
                 time.sleep(5 * (essai + 1))
                 continue
+            derniere = ""
             break      # 404 ou page HTML : pas dans ce dossier
+        if derniere:
+            raise ErreurReseau(f"{url} inaccessible ({derniere})")
     return None
 
 
